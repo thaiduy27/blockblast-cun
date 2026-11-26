@@ -1,0 +1,62 @@
+
+
+name: Build C++ Web Game & Deploy
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+
+      - name: Check project files
+        run: |
+          echo "Checking project..."
+          ls -la
+          test -d assets
+          test -n "$(find . -maxdepth 1 -name '*.cpp' -print -quit)"
+
+      - name: Compile C++ to WebAssembly
+        run: |
+          mkdir -p dist
+
+          em++ *.cpp -o dist/index.html -O2 \
+            -s USE_SDL=2 \
+            -s USE_SDL_IMAGE=2 \
+            -s SDL2_IMAGE_FORMATS='["png","jpg"]' \
+            -s USE_SDL_MIXER=2 \
+            -s SDL2_MIXER_FORMATS='["mp3","ogg"]' \
+            -s ALLOW_MEMORY_GROWTH=1 \
+            --preload-file assets@/assets
+
+      - name: Check build output
+        run: |
+          ls -lah dist
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4
