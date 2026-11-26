@@ -1038,6 +1038,11 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // Giu nguyen he toa do game 640 x 820
+if (SDL_RenderSetLogicalSize(gRenderer, WINDOW_W, WINDOW_H) < 0) {
+    SDL_Log("Cannot set logical size: %s", SDL_GetError());
+}
+
     // Khoi tao tai nguyen game
     initAssets(gRenderer, gAssets);
 
