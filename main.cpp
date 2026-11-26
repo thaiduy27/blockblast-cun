@@ -9,7 +9,9 @@
 #include <string>
 #include <vector>
 #include <iostream>
-
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 using namespace std;
 
@@ -711,24 +713,285 @@ void renderGame(SDL_Renderer* renderer, const GameState& state, const AssetPack&
     SDL_RenderPresent(renderer);
 }
 
-int main(int argc, char* argv[]) {
-    (void)argc;
-    (void)argv;
-    srand(static_cast<unsigned int>(time(nullptr)));
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) < 0) {
-        return 1;
+// ============================================================
+// QUAN LY GAME LOOP - DUNG CHO CA CODE::BLOCKS VA WEBASSEMBLY
+// ============================================================
+
+SDL_Window* gWindow = nullptr;
+SDL_Renderer* gRenderer = nullptr;
+
+AssetPack gAssets;
+UIRects gUI;
+GameState gState;
+
+vector<vector<CellOffset>> gTemplates;
+
+bool gRunning = true;
+bool gCleanedUp = false;
+
+int gMouseX = 0;
+int gMouseY = 0;
+
+Uint32 gLastTicks = 0;
+
+// Giai phong tai nguyen
+void cleanupGame() {
+    if (gCleanedUp) return;
+
+    gCleanedUp = true;
+
+    freeAssets(gAssets);
+
+    if (gRenderer) {
+        SDL_DestroyRenderer(gRenderer);
+        gRenderer = nullptr;
     }
-    int flags = IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG);
 
-cout << "IMG_Init result: " << flags << endl;
-cout << "IMG Error: " << IMG_GetError() << endl;
+    if (gWindow) {
+        SDL_DestroyWindow(gWindow);
+        gWindow = nullptr;
+    }
 
-if ((flags & IMG_INIT_PNG) == 0) {
-    cout << "PNG KHONG DUOC HO TRO!" << endl;
+    IMG_Quit();
+    SDL_Quit();
 }
 
-    SDL_Window* window = SDL_CreateWindow(
+// Mot lan goi gameLoop = mot lan cap nhat game
+void gameLoop() {
+
+    // Neu game da yeu cau thoat
+    if (!gRunning) {
+
+#ifdef __EMSCRIPTEN__
+        emscripten_cancel_main_loop();
+#endif
+
+        cleanupGame();
+        return;
+    }
+
+    Uint32 nowTicks = SDL_GetTicks();
+    Uint32 dtMs = nowTicks - gLastTicks;
+    gLastTicks = nowTicks;
+
+    updateEasterText(gState, dtMs);
+
+    SDL_Event e;
+
+    while (SDL_PollEvent(&e)) {
+
+        if (e.type == SDL_QUIT) {
+            gRunning = false;
+        }
+
+        else if (e.type == SDL_MOUSEMOTION) {
+            gMouseX = e.motion.x;
+            gMouseY = e.motion.y;
+        }
+
+        else if (e.type == SDL_KEYDOWN) {
+
+            if (e.key.keysym.sym == SDLK_ESCAPE) {
+
+                if (gState.screen == SCREEN_PLAYING) {
+
+                    if (gState.selectedIdx != -1) {
+                        gState.selectedIdx = -1;
+                    }
+                    else {
+                        gState.screen = SCREEN_PAUSED;
+                    }
+
+                }
+                else if (gState.screen == SCREEN_PAUSED) {
+                    gState.screen = SCREEN_PLAYING;
+                }
+            }
+
+            else if (e.key.keysym.sym == SDLK_p) {
+
+                if (gState.screen == SCREEN_PLAYING) {
+                    gState.screen = SCREEN_PAUSED;
+                }
+                else if (gState.screen == SCREEN_PAUSED) {
+                    gState.screen = SCREEN_PLAYING;
+                }
+            }
+
+            else if (e.key.keysym.sym == SDLK_m) {
+                toggleMute(gState, gAssets);
+            }
+
+            else if (e.key.keysym.sym == SDLK_r &&
+                     gState.screen == SCREEN_GAMEOVER) {
+
+                startNewGame(gState, gAssets, gTemplates);
+            }
+        }
+
+        else if (e.type == SDL_MOUSEBUTTONDOWN) {
+
+            int mx = e.button.x;
+            int my = e.button.y;
+
+            // MAN HINH BAT DAU
+            if (gState.screen == SCREEN_START) {
+
+                if (e.button.button == SDL_BUTTON_LEFT &&
+                    pointInRect(mx, my, gUI.startBtn)) {
+
+                    startNewGame(gState, gAssets, gTemplates);
+                }
+
+                continue;
+            }
+
+            // MAN HINH TAM DUNG
+            if (gState.screen == SCREEN_PAUSED) {
+
+                if (e.button.button == SDL_BUTTON_LEFT) {
+
+                    if (pointInRect(mx, my, gUI.resumeBtn)) {
+                        gState.screen = SCREEN_PLAYING;
+                    }
+
+                    else if (pointInRect(mx, my, gUI.pauseExitBtn)) {
+                        gRunning = false;
+                    }
+                }
+
+                continue;
+            }
+
+            // MAN HINH GAME OVER
+            if (gState.screen == SCREEN_GAMEOVER) {
+
+                if (e.button.button == SDL_BUTTON_LEFT) {
+
+                    if (pointInRect(mx, my, gUI.retryBtn)) {
+                        startNewGame(gState, gAssets, gTemplates);
+                    }
+
+                    else if (pointInRect(mx, my, gUI.overExitBtn)) {
+                        gRunning = false;
+                    }
+                }
+
+                continue;
+            }
+
+            // MAN HINH DANG CHOI
+            if (gState.screen == SCREEN_PLAYING) {
+
+                if (e.button.button == SDL_BUTTON_LEFT) {
+
+                    if (pointInRect(mx, my, gUI.soundBtn)) {
+                        toggleMute(gState, gAssets);
+                        continue;
+                    }
+
+                    if (pointInRect(mx, my, gUI.pauseBtn)) {
+                        gState.screen = SCREEN_PAUSED;
+                        gState.selectedIdx = -1;
+                        continue;
+                    }
+                }
+
+                if (e.button.button == SDL_BUTTON_RIGHT) {
+                    gState.selectedIdx = -1;
+                    continue;
+                }
+
+                if (e.button.button == SDL_BUTTON_LEFT) {
+
+                    // Chon khoi trong khay
+                    for (int i = 0; i < 3; ++i) {
+
+                        if (gState.trayUsed[i]) continue;
+
+                        int slotX = GRID_X + i * (TRAY_SLOT_W + 18);
+
+                        if (mx >= slotX &&
+                            mx <= slotX + TRAY_SLOT_W &&
+                            my >= TRAY_Y &&
+                            my <= TRAY_Y + TRAY_SLOT_H) {
+
+                            gState.selectedIdx =
+                                (gState.selectedIdx == i) ? -1 : i;
+                        }
+                    }
+
+                    // Dat khoi len bang
+                    if (gState.selectedIdx != -1 &&
+                        !gState.trayUsed[gState.selectedIdx]) {
+
+                        int col = (mx - GRID_X) / CELL_SIZE;
+                        int row = (my - GRID_Y) / CELL_SIZE;
+
+                        if (mx < GRID_X) col--;
+                        if (my < GRID_Y) row--;
+
+                        if (canPlaceAt(
+                            gState,
+                            gState.tray[gState.selectedIdx],
+                            row,
+                            col
+                        )) {
+
+                            placeBlock(
+                                gState,
+                                gAssets,
+                                gTemplates,
+                                gState.selectedIdx,
+                                row,
+                                col
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Ve khung hinh
+    renderGame(
+        gRenderer,
+        gState,
+        gAssets,
+        gUI,
+        gMouseX,
+        gMouseY
+    );
+}
+
+
+
+int main(int argc, char* argv[]) {
+
+    (void)argc;
+    (void)argv;
+
+    srand(static_cast<unsigned int>(time(nullptr)));
+
+    // Khoi tao SDL
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) < 0) {
+        cerr << "SDL_Init failed: " << SDL_GetError() << endl;
+        return 1;
+    }
+
+    // Khoi tao SDL_image
+    int flags = IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG);
+
+    cout << "IMG_Init result: " << flags << endl;
+    cout << "IMG Error: " << IMG_GetError() << endl;
+
+    if ((flags & IMG_INIT_PNG) == 0) {
+        cout << "PNG KHONG DUOC HO TRO!" << endl;
+    }
+
+    // Tao cua so
+    gWindow = SDL_CreateWindow(
         "Block Blast - C++ SDL2",
         SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,
@@ -736,135 +999,83 @@ if ((flags & IMG_INIT_PNG) == 0) {
         WINDOW_H,
         SDL_WINDOW_SHOWN
     );
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 
-    AssetPack assets;
-    initAssets(renderer, assets);
+    if (!gWindow) {
+        cerr << "Cannot create window: "
+             << SDL_GetError() << endl;
 
-    UIRects ui;
-    vector<vector<CellOffset>> templates = getShapeTemplates();
-    GameState state;
-    refillTray(state, templates);
-
-    bool running = true;
-    int mouseX = 0, mouseY = 0;
-    Uint32 lastTicks = SDL_GetTicks();
-
-    while (running) {
-        Uint32 nowTicks = SDL_GetTicks();
-        Uint32 dtMs = nowTicks - lastTicks;
-        lastTicks = nowTicks;
-
-        updateEasterText(state, dtMs);
-
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT) {
-                running = false;
-            } else if (e.type == SDL_MOUSEMOTION) {
-                mouseX = e.motion.x;
-                mouseY = e.motion.y;
-            } else if (e.type == SDL_KEYDOWN) {
-                if (e.key.keysym.sym == SDLK_ESCAPE) {
-                    if (state.screen == SCREEN_PLAYING) {
-                        if (state.selectedIdx != -1) {
-                            state.selectedIdx = -1;
-                        } else {
-                            state.screen = SCREEN_PAUSED;
-                        }
-                    } else if (state.screen == SCREEN_PAUSED) {
-                        state.screen = SCREEN_PLAYING;
-                    }
-                } else if (e.key.keysym.sym == SDLK_p) {
-                    if (state.screen == SCREEN_PLAYING) state.screen = SCREEN_PAUSED;
-                    else if (state.screen == SCREEN_PAUSED) state.screen = SCREEN_PLAYING;
-                } else if (e.key.keysym.sym == SDLK_m) {
-                    toggleMute(state, assets);
-                } else if (e.key.keysym.sym == SDLK_r && state.screen == SCREEN_GAMEOVER) {
-                    startNewGame(state, assets, templates);
-                }
-            } else if (e.type == SDL_MOUSEBUTTONDOWN) {
-                int mx = e.button.x;
-                int my = e.button.y;
-
-                if (state.screen == SCREEN_START) {
-                    if (e.button.button == SDL_BUTTON_LEFT && pointInRect(mx, my, ui.startBtn)) {
-                        startNewGame(state, assets, templates);
-                    }
-                    continue;
-                }
-
-                if (state.screen == SCREEN_PAUSED) {
-                    if (e.button.button == SDL_BUTTON_LEFT) {
-                        if (pointInRect(mx, my, ui.resumeBtn)) {
-                            state.screen = SCREEN_PLAYING;
-                        } else if (pointInRect(mx, my, ui.pauseExitBtn)) {
-                            running = false;
-                        }
-                    }
-                    continue;
-                }
-
-                if (state.screen == SCREEN_GAMEOVER) {
-                    if (e.button.button == SDL_BUTTON_LEFT) {
-                        if (pointInRect(mx, my, ui.retryBtn)) {
-                            startNewGame(state, assets, templates);
-                        } else if (pointInRect(mx, my, ui.overExitBtn)) {
-                            running = false;
-                        }
-                    }
-                    continue;
-                }
-
-                if (state.screen == SCREEN_PLAYING) {
-                    if (e.button.button == SDL_BUTTON_LEFT) {
-                        if (pointInRect(mx, my, ui.soundBtn)) {
-                            toggleMute(state, assets);
-                            continue;
-                        }
-                        if (pointInRect(mx, my, ui.pauseBtn)) {
-                            state.screen = SCREEN_PAUSED;
-                            state.selectedIdx = -1;
-                            continue;
-                        }
-                    }
-
-                    if (e.button.button == SDL_BUTTON_RIGHT) {
-                        state.selectedIdx = -1;
-                        continue;
-                    }
-
-                    if (e.button.button == SDL_BUTTON_LEFT) {
-                        for (int i = 0; i < 3; ++i) {
-                            if (state.trayUsed[i]) continue;
-                            int slotX = GRID_X + i * (TRAY_SLOT_W + 18);
-                            if (mx >= slotX && mx <= slotX + TRAY_SLOT_W &&
-                                my >= TRAY_Y && my <= TRAY_Y + TRAY_SLOT_H) {
-                                state.selectedIdx = (state.selectedIdx == i) ? -1 : i;
-                            }
-                        }
-
-                        if (state.selectedIdx != -1 && !state.trayUsed[state.selectedIdx]) {
-                            int col = (mx - GRID_X) / CELL_SIZE;
-                            int row = (my - GRID_Y) / CELL_SIZE;
-                            if (mx < GRID_X) col--;
-                            if (my < GRID_Y) row--;
-                            if (canPlaceAt(state, state.tray[state.selectedIdx], row, col)) {
-                                placeBlock(state, assets, templates, state.selectedIdx, row, col);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        renderGame(renderer, state, assets, ui, mouseX, mouseY);
+        IMG_Quit();
+        SDL_Quit();
+        return 1;
     }
 
-    freeAssets(assets);
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    IMG_Quit();
-    SDL_Quit();
+    // Tao renderer
+    gRenderer = SDL_CreateRenderer(
+        gWindow,
+        -1,
+        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
+    );
+
+    if (!gRenderer) {
+
+        // Thu tao renderer khong yeu cau tang toc phan cung
+        gRenderer = SDL_CreateRenderer(
+            gWindow,
+            -1,
+            SDL_RENDERER_SOFTWARE
+        );
+    }
+
+    if (!gRenderer) {
+        cerr << "Cannot create renderer: "
+             << SDL_GetError() << endl;
+
+        SDL_DestroyWindow(gWindow);
+        gWindow = nullptr;
+
+        IMG_Quit();
+        SDL_Quit();
+        return 1;
+    }
+
+    // Khoi tao tai nguyen game
+    initAssets(gRenderer, gAssets);
+
+    // Khoi tao du lieu game
+    gTemplates = getShapeTemplates();
+
+    refillTray(gState, gTemplates);
+
+    gRunning = true;
+    gCleanedUp = false;
+
+    gMouseX = 0;
+    gMouseY = 0;
+
+    gLastTicks = SDL_GetTicks();
+
+    // ========================================================
+    // WEBASSEMBLY
+    // ========================================================
+
+#ifdef __EMSCRIPTEN__
+
+    // Trinh duyet se tu dong goi gameLoop theo frame
+    emscripten_set_main_loop(gameLoop, 0, 1);
+
+#else
+
+    // ========================================================
+    // CODE::BLOCKS / WINDOWS
+    // ========================================================
+
+    while (gRunning) {
+        gameLoop();
+    }
+
+    cleanupGame();
+
+#endif
+
     return 0;
 }
